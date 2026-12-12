@@ -958,9 +958,9 @@ describe('no-AK integration CI wiring', () => {
     expect(verifyTemp).toContain(
       'if: "${{ needs.classify_pr.outputs.skip_ci != \'true\' }}"',
     );
-    expect(verifyTemp).toContain('fs.realpathSync(value)');
-    // The guard's decisions are asserted by executing it, below; pinning the
-    // JS text here only fixes its spelling in place.
+    // Both resolvers follow the symlinks used below, but only the native
+    // resolver expands an actual Windows 8.3 name such as RUNNER~1.
+    expect(verifyTemp).toContain('fs.realpathSync.native(value)');
     const configureAction = readFileSync(
       path.join(ROOT, CONFIGURE_ACTION_PATH),
       'utf8',
@@ -1264,13 +1264,8 @@ describe('no-AK integration CI wiring', () => {
   });
 });
 
-// The 8.3 alias this guard exists for (`C:\Users\RUNNER~1` realpathing to
-// `C:\Users\runneradmin`) cannot be reproduced off Windows, but every
-// decision the guard makes is a comparison between an env value and its
-// realpath — and a symlink reproduces each of those on any platform. Run the
-// real script rather than pinning its text: the case-insensitive comparison
-// below is the whole point of the step, and a substring pin cannot tell a
-// working comparison from a reverted one.
+// Exercise the comparison and annotations with symlinks on Linux. The
+// resolver pin above covers the Windows-specific short-name expansion.
 describe('Windows temp short-alias guard', () => {
   const workflow = readFileSync(
     path.join(ROOT, '.github/workflows/ci.yml'),
