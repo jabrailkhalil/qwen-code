@@ -1,0 +1,149 @@
+name: Check Windows temp guard on both path spellings
+on:
+  push:
+    branches: [ci/windows-temp-20066]
+    paths: ['.github/workflows/check-temp-20066.yml']
+permissions:
+  contents: read
+env:
+  CI: 'true'
+  BASE: 01db51f39fa2abebd9691715f6d8cc9d19f47198
+  HEAD_SHA: c2435f6d97be60a3f847752ce8750b740ef7bf0a
+  TREE: 1e41f49bccde314f813659fbae7ae31cd75fcf48
+jobs:
+  paths:
+    if: github.repository == 'jabrailkhalil/qwen-code'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c2435f6d97be60a3f847752ce8750b740ef7bf0a
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.x'
+      - name: Compare both workflow steps on one real directory
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const assert = require('node:assert/strict');
+          const {execFileSync, spawnSync} = require('node:child_process');
+          const git = (...args) => execFileSync('git', args, {encoding: 'utf8'}).trim();
+          const script = ref => git('show',ref+':.github/workflows/ci.yml')
+            .split("name: 'Verify temp paths carry no short alias'")[1].match(/node -e "([^"]+)"/)[1];
+          assert.equal(git('rev-parse','HEAD^{tree}'),process.env.TREE);
+          assert.equal(git('rev-parse','HEAD^'),process.env.BASE);
+          const before = script('HEAD^'), after = script('HEAD');
+          assert.equal(after, before.replace('fs.realpathSync(value)', 'fs.realpathSync.native(value)'));
+          const short = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'windows-temp-'));
+          const long = fs.realpathSync.native(short);
+          assert.match(short, /~\d/);
+          assert.notEqual(short.toLowerCase(),long.toLowerCase());
+          const id = name => { const {dev,ino} = fs.statSync(name, {bigint:true}); return [dev,ino]; };
+          assert.deepEqual(id(short),id(long));
+          const redirect = path.join(process.env.RUNNER_WORKSPACE,'qwen-code-temp');
+          fs.mkdirSync(redirect,{recursive:true});
+          console.log(process.version, require('node:os').release(),short,long,redirect);
+          for (const [label, env, bad] of [
+            ['short TEMP', {TEMP:short,TMP:long}, ['TEMP']],
+            ['short TMP', {TEMP:long,TMP:short}, ['TMP']],
+            ['both short', {TEMP:short,TMP:short}, ['TEMP','TMP']],
+            ['both long', {TEMP:long,TMP:long}, []],
+            ['redirect', {TEMP:redirect,TMP:redirect}, []],
+            ['case only', {TEMP:long.toLowerCase(),TMP:long}, []],
+            ['missing TMP', {TEMP:long}, []],
+            ['missing TEMP', {TMP:long}, []],
+          ]) {
+            for (const [name, code] of [['base',before],['patch',after]]) {
+              const {stdout,stderr,error,status} = spawnSync(process.execPath,['-e',code],{env,encoding:'utf8'});
+              if (error) throw error;
+              const missing = label.startsWith('missing ');
+              console.log(name, label, 'exit', status, JSON.stringify((stdout+stderr).trim().split(/\r?\n/)));
+              assert.equal(status,missing || (name==='patch' && bad.length) ? 1 : 0);
+              if(missing) assert.ok(stderr.includes('::error::'+label.slice(8)+' is not set'));
+              if(name==='patch'){
+                for(const key of ['TEMP','TMP']) assert.equal(stderr.includes('::error::'+key+' carries a short alias'),bad.includes(key));
+                if(label==='case only') assert.ok(stdout.includes('::warning::TEMP differs from its real path only by casing'));
+              }
+            }
+          }
+          '@ | node
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  workflows:
+    if: github.repository == 'jabrailkhalil/qwen-code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c2435f6d97be60a3f847752ce8750b740ef7bf0a
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.x'
+      - name: Check revision and install
+        run: |
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          git diff --check HEAD^ HEAD
+          corepack pnpm install --frozen-lockfile
+      - name: Check the working CLI, types and formatting
+        run: |
+          npm run build && npm run bundle
+          node dist/cli.js --version
+          node dist/cli.js --help > /dev/null
+          npm run typecheck
+          corepack pnpm exec prettier --check .github/workflows/ci.yml scripts/tests/no-ak-integration-ci.test.js
+          corepack pnpm exec eslint scripts/tests/no-ak-integration-ci.test.js
+      - name: Ensure the updated meta-test rejects the old resolver
+        run: |
+          wf=.github/workflows/ci.yml
+          trap 'git restore --source=HEAD --worktree -- .github/workflows/ci.yml' EXIT
+          git show "HEAD^:$wf" > "$wf"
+          status=0
+          corepack pnpm exec vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/no-ak-integration-ci.test.js --reporter=json --outputFile="$RUNNER_TEMP/red.json" || status=$?
+          test "$status" = 1
+          jq -er '[.testResults[].assertionResults[] | select(.status=="failed") | .fullName]' "$RUNNER_TEMP/red.json"
+          jq -e '(.numFailedTests==1) and (.numPassedTests>0) and ([.testResults[].assertionResults[]|select(.status=="failed")|.failureMessages[]]|join("\n")|contains("fs.realpathSync.native(value)"))' "$RUNNER_TEMP/red.json"
+      - name: Run workflow tests and check the production tree
+        run: |
+          git diff --exit-code
+          npm run test:scripts
+          npm run check:serve-fast-path-bundle
+          git diff --exit-code
+          test "$(git write-tree)" = "$TREE"
+  preflight:
+    if: github.repository == 'jabrailkhalil/qwen-code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 215
+    env:
+      HUSKY: '0'
+      NODE_OPTIONS: '--max-old-space-size=4096'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c2435f6d97be60a3f847752ce8750b740ef7bf0a
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.x'
+      - name: Bootstrap clean script dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only
+      - name: Full repository preflight
+        run: npm run preflight
+      - name: Check tracked files
+        if: always()
+        run: |
+          git diff --exit-code
+          test "$(git write-tree)" = "$TREE"
