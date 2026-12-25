@@ -2,7 +2,6 @@ name: Android 12130 all at 767f755190
 on:
   push:
     branches: [validation/media-downloads-767f755190]
-    paths: ['.github/workflows/check-android-downloads.yml']
 permissions:
   contents: read
 env:
