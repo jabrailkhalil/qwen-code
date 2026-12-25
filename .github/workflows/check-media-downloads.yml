@@ -1,0 +1,110 @@
+name: Check Web Shell media downloads
+on:
+  push:
+    branches: [validation/media-downloads-767f755190]
+    paths: ['.github/workflows/check-media-downloads.yml']
+permissions:
+  contents: read
+jobs:
+  node:
+    name: 'Web Shell on Node 22'
+    if: github.repository == 'jabrailkhalil/qwen-code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      CI: 'true'
+      NO_COLOR: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: source
+          ref: 767f755190ead4c8bf20a79807c43d66d590003c
+          fetch-depth: 3
+      - name: Verify the tested snapshot
+        run: |
+          mkdir evidence
+          test "$(git -C source rev-parse HEAD)" = "767f755190ead4c8bf20a79807c43d66d590003c"
+          test "$(git -C source write-tree)" = "fedceae6b6c785308c4e3fa673fdf01d4e04d5c9"
+          git -C source diff --check 3e4f082a8fc78e47cd571577387a1ebf355ea372 HEAD
+          git -C source diff --stat 3e4f082a8fc78e47cd571577387a1ebf355ea372 HEAD
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.x'
+      - name: TypeScript file-size gate and folder shape
+        id: gates
+        working-directory: source
+        run: |
+          echo "TMPDIR=$(mktemp -d /var/tmp/qwen-ci-XXXXXX)" >> "$GITHUB_ENV"
+          node scripts/ts-file-size-ratchet.mjs --base 3e4f082a8fc78e47cd571577387a1ebf355ea372 --head HEAD
+          node scripts/check-folder-shape.mjs --base 3e4f082a8fc78e47cd571577387a1ebf355ea372 --head HEAD
+          node --test .github/scripts/check-test-file-size.test.mjs
+      - name: Frozen install and explicit build
+        id: install
+        working-directory: source
+        run: |
+          free -h
+          df -h .
+          QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile --reporter=append-only
+          free -h
+          export NODE_OPTIONS=--max-old-space-size=4608
+          export npm_config_workspace_concurrency=1
+          /usr/bin/time -v node scripts/build.js
+          /usr/bin/time -v npm run bundle
+          free -h
+      - name: Confirm bundled CLI
+        working-directory: source
+        run: node dist/cli.js --version
+      - name: Reproduce native failures on the upstream media handler
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: source/packages/web-shell
+        run: |
+          file=client/components/artifacts/MediaArtifactPreview.tsx
+          trap 'git restore --worktree -- "$file"' EXIT
+          git restore --source=3e4f082a8fc78e47cd571577387a1ebf355ea372 --worktree -- "$file"
+          rc=0
+          corepack pnpm exec vitest run MediaArtifactPreview.download.dom.test.tsx --reporter=default --reporter=json --outputFile.json="$GITHUB_WORKSPACE/evidence/before.json" || rc=$?
+          test "$rc" = 1
+          jq -e '.numFailedTests == 2 and .numPassedTests == 2 and ([.testResults[].assertionResults[] | select(.status == "failed") | (.title | contains("retries the original bytes")) and (.failureMessages | join(" ") | contains("expected false to be true"))] == [true,true])' "$GITHUB_WORKSPACE/evidence/before.json"
+      - name: Run Web Shell suite with shared media previews and Android
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: source/packages/web-shell
+        run: |
+          git diff --exit-code
+          corepack pnpm exec vitest run --reporter=default --reporter=json --outputFile.json="$GITHUB_WORKSPACE/evidence/tests.json"
+          jq -e '.numFailedTests == 0 and ([.testResults[] | select(.name | contains("MediaArtifactPreview.download.dom.test.tsx")) | .assertionResults[] | select(.status=="passed")] | length == 4)' "$GITHUB_WORKSPACE/evidence/tests.json"
+      - name: Web Shell managed-host build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: source/packages/web-shell
+        run: npm run build:managed-host
+      - name: File-size ratchet regression suite
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: source
+        run: npm run test:scripts:unit -- scripts/tests/ts-file-size-ratchet.test.js
+      - name: Changed-file formatting
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: source
+        run: |
+          mapfile -t paths < <(git diff --name-only 3e4f082a8fc78e47cd571577387a1ebf355ea372 HEAD -- '*.ts' '*.tsx' '*.md')
+          corepack pnpm exec prettier --check "${paths[@]}"
+      - name: Strict repository lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: source
+        run: npm run lint:ci
+      - name: Workspace and integration typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: source
+        run: NODE_OPTIONS=--max-old-space-size=4096 npm run typecheck
+      - name: Confirm staged source remained exact
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: source
+        run: |
+          git diff --exit-code
+          test "$(git write-tree)" = "fedceae6b6c785308c4e3fa673fdf01d4e04d5c9"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: media-download-results
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
