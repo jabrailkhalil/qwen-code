@@ -1,0 +1,76 @@
+name: Check Web Shell preview and socket transport
+on:
+  push:
+    branches: ['validation/dec27-harness']
+permissions:
+  contents: read
+jobs:
+  checks:
+    if: github.repository == 'jabrailkhalil/qwen-code'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      QWEN_SKIP_PREPARE: '1'
+      CI: 'true'
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+      SHA: 9b0ea5350cdc6adda01ae6f603885dc5810c0bbf
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          path: probes
+          sparse-checkout: .github/dec27
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.SHA }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.x'
+      - name: Confirm tree and install pinned dependencies
+        working-directory: source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$(git rev-parse HEAD^2)" = "8dfd297209d81ef504db470016446ca9e0df3b60"
+          git diff --check HEAD^2 HEAD
+          git diff --exit-code HEAD^2 HEAD -- .github
+          corepack enable
+          corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
+      - name: Build Web Shell with its dependencies
+        working-directory: source
+        run: |
+          corepack pnpm --filter '@qwen-code/web-shell...' --workspace-concurrency=2 run build
+          test -s packages/web-shell/dist/index.html
+      - name: Check preview tests, types and formatting
+        working-directory: source
+        run: |
+          node_modules/.bin/prettier --check packages/web-shell/client/e2e/web-shell.host-directory-picker.spec.ts packages/web-shell/vite.config.ts docs/design/2026-12-25-webshell-e2e-speedup*.md
+          node_modules/.bin/oxlint packages/web-shell/client/e2e/web-shell.host-directory-picker.spec.ts packages/web-shell/vite.config.ts
+          node_modules/.bin/eslint packages/web-shell/client/e2e/web-shell.host-directory-picker.spec.ts packages/web-shell/vite.config.ts
+          cd packages/web-shell
+          npm run test -- client/vite-config.test.ts
+          npm run typecheck
+      - name: Install Chromium and WebKit
+        if: "!cancelled()"
+        working-directory: source
+        run: |
+          node node_modules/playwright/cli.js install --with-deps chromium webkit
+          if test -f node_modules/@playwright/test/node_modules/playwright/cli.js; then node node_modules/@playwright/test/node_modules/playwright/cli.js install chromium webkit; fi
+      - name: Confirm actual Vite connections and five proxy routes
+        if: "!cancelled()"
+        working-directory: source/packages/web-shell
+        run: |
+          for mode in development production; do
+            NODE_ENV=$mode node ../../../probes/.github/dec27/transport.mjs
+            cat ../../../probes/.github/dec27/transport.json
+          done
+      - name: Run both preview specs and WebKit smoke
+        if: "!cancelled()"
+        working-directory: source/packages/web-shell
+        env:
+          WEB_SHELL_E2E_USE_PREVIEW: '1'
+        run: |
+          test -s dist/index.html
+          npm run test:e2e -- --project=chromium --project=webkit --workers=1 --retries=0 web-shell.host-directory-picker.spec.ts managed-tool-content.shadow.spec.ts
