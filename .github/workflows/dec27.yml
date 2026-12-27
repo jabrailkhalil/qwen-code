@@ -1,6 +1,7 @@
 name: Check Web Shell preview and socket transport
 on:
   push:
+    paths: ['.github/workflows/dec27.yml', '.github/dec27/**']
     branches: ['validation/dec27-preview']
 permissions:
   contents: read
@@ -33,6 +34,9 @@ jobs:
         working-directory: source
         run: |
           test "$(git rev-parse HEAD)" = "$SHA"
+          test "$(git rev-parse HEAD^2)" = "8dfd297209d81ef504db470016446ca9e0df3b60"
+          git diff --check HEAD^2 HEAD
+          git diff --exit-code HEAD^2 HEAD -- .github
           corepack enable
           corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
       - name: Build Web Shell with its dependencies
@@ -43,7 +47,6 @@ jobs:
       - name: Check preview tests, types and formatting
         working-directory: source
         run: |
-          git diff --exit-code 8dfd297209d81ef504db470016446ca9e0df3b60 -- .github
           node_modules/.bin/prettier --check packages/web-shell/client/e2e/web-shell.host-directory-picker.spec.ts packages/web-shell/vite.config.ts docs/design/2026-12-25-webshell-e2e-speedup*.md
           node_modules/.bin/oxlint packages/web-shell/client/e2e/web-shell.host-directory-picker.spec.ts packages/web-shell/vite.config.ts
           node_modules/.bin/eslint packages/web-shell/client/e2e/web-shell.host-directory-picker.spec.ts packages/web-shell/vite.config.ts
