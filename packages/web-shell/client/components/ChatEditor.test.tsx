@@ -531,6 +531,7 @@ interface ChatEditorRenderProps
     | 'btwEnabled'
     | 'isPreparing'
     | 'contextChipPlacement'
+    | 'activeContextMenu'
     | 'mobileControlsRow'
     | 'gitContextControl'
     | 'standaloneTargetSupported'
@@ -8377,13 +8378,14 @@ describe('ChatEditor mobile composer actions', () => {
 
       // Narrow + existing session (`header`): workspace is owned by the header
       // and is not duplicated under the composer.
-      rerenderChatEditor(container, {
+      const headerProps = {
         workspaces,
         selectedWorkspaceCwd: '/tmp/secondary',
         onSelectWorkspace: vi.fn(),
         gitBranch: 'feature/mobile-bar',
-        contextChipPlacement: 'header',
-      });
+        contextChipPlacement: 'header' as const,
+      };
+      rerenderChatEditor(container, headerProps);
       const headerBelowRow = container.querySelector(
         '[data-web-shell-composer-context-row]',
       )!;
@@ -8394,6 +8396,29 @@ describe('ChatEditor mobile composer actions', () => {
       expect(
         headerBelowRow.querySelector('[data-web-shell-git-branch]'),
       ).not.toBeNull();
+
+      // Keep the open branch picker's anchor until the menu closes.
+      rerenderChatEditor(container, {
+        ...headerProps,
+        activeContextMenu: 'branch',
+      });
+      const editor = backend.textareaRef.current!;
+      act(() => editor.focus());
+      expect(document.activeElement).toBe(editor);
+      expect(
+        headerBelowRow.querySelector('[data-web-shell-git-branch]')
+          ?.isConnected,
+      ).toBe(true);
+      rerenderChatEditor(container, {
+        ...headerProps,
+        activeContextMenu: null,
+      });
+      expect(document.activeElement).toBe(editor);
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).toBeNull();
+      act(() => editor.blur());
+
       for (const width of [480, 560]) {
         containerWidth = width;
         act(() => fireResize(observers, surface));
